@@ -17,18 +17,31 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 
+import os
+import psutil
+
+process = psutil.Process(os.getpid())
+
+def log_memory(stage: str):
+    memory_mb = process.memory_info().rss / (1024 * 1024)
+    logger.info(f"[MEMORY] {stage}: {memory_mb:.2f} MB")
+
+
+
 
 @lru_cache(maxsize=1)
 def get_vector_store():
-    from langchain_huggingface import HuggingFaceEndpointEmbeddings
+    from langchain_huggingface import HuggingFaceEmbeddings
 
-    dense_embeddings = HuggingFaceEndpointEmbeddings(
-        model="BAAI/bge-large-en-v1.5",
-        huggingfacehub_api_token=os.environ["HF_TOKEN"],
+    dense_embeddings = HuggingFaceEmbeddings(
+        # model_name="BAAI/bge-large-en-v1.5",
+        model_name="sentence-transformers/all-MiniLM-L6-v2",
+        model_kwargs={"device": "cpu"},  # change to "cuda" if you have a supported GPU
+        encode_kwargs={"normalize_embeddings": True},
     )
     sparse_embeddings = FastEmbedSparse(model_name="Qdrant/bm25")
     
-    dense_dim = 1024
+    dense_dim = 384
 
     # 2. Setup Qdrant Client 
     client = QdrantClient(
@@ -37,7 +50,7 @@ def get_vector_store():
         timeout=120,
         # path="./qdrant_storage"
     ) 
-    collection_name = "chatmypdf_"
+    collection_name = "chatmypdf_2"
 
     if not client.collection_exists(collection_name=collection_name):
         logger.info("CREATING COLLECTION: %s", collection_name)
@@ -93,7 +106,9 @@ def upsert_split_documents(markdown_nodes, user_id, source_document):
 
     logger.info("=====================================  ABOUT TO UPSERT DOCUMENT TO VECTOR DATABASE  =============================")
     try:
+        log_memory("Before vector store")
         vector_store.add_documents(docs_to_upsert)
+        log_memory("After vector store")
         logger.info(
     " ============================ INDEXING → user_id=%r | source=%r  =================================",
     str(user_id),
@@ -135,7 +150,6 @@ def retrieve_context(query, user_id, source_document, top_k=10):
 )
     if not results:
         logger.error("The retrieval did not retrieve any result")
-    logger.info(f"======= RETRIEVAL RESULT \n {results} \n ========== ")
     for i, doc in enumerate(results[:5]):
         logger.info(
         "RESULT %d METADATA: %r",
@@ -152,5 +166,4 @@ def rerank_results(query, documents, top_n=3):
         
     reranker = CohereRerank(model="rerank-v3.5", top_n=top_n)
     reranked_docs = reranker.compress_documents(documents=documents, query=query)
-    logger.info(f"========== RERANKED CONTEXT DOCUMENT\n {reranked_docs} \n ===================")
     return reranked_docs

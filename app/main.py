@@ -53,7 +53,7 @@ async def startup_event():
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["https://chatmypdf.netlify.app"],       
+    allow_origins=["*"],       
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -109,122 +109,6 @@ from databases.database import get_db
 from sqlalchemy.orm import Session
 from databases.oauth2 import get_current_user
 from databases.models import User, Document
-# @app.post("/upload")
-# async def upload_file(
-#     file: UploadFile = File(...),
-#     db: Session = Depends(get_db),
-#     current_user: User = Depends(get_current_user)
-# ):
-#     """
-#     Upload a PDF, parse it, split into chunks, and store in vector DB.
-#     Checks file content hash to prevent duplicate parsing and storage overhead.
-#     Returns a document_id that the frontend must send later to /generation.
-#     """
-#     from databases.utils import hash_pdf
-#     from data_preprocessing.ingest import ingest_pdf, build_documents
-#     from data_preprocessing.chunking import split_markdown_document
-
-
-#     from data_preprocessing.vector_db import (
-#     upsert_split_documents,
-#     retrieve_context,
-#     rerank_results
-# )
-#     try:
-#         logger.info('=========== ✔️ Starting ingestion and uploading ✔️ ====================')
-#         if not file.filename:
-#             logger.error("XXXXXXXXXXXXXXXXXXX   No File name Provided XXXXXXXXXXXXXXXXXXXXXX")
-#             raise HTTPException(status_code=400, detail="No file name provided.")
-
-#         original_filename = file.filename
-#         document_id = str(uuid.uuid4())
-#         logger.info(F" ==================== INGESTING {document_id} ============================")
-
-       
-#         unique_name = f"{current_user.id}_{document_id}_{original_filename}"
-#         saved_path = UPLOAD_DIR / unique_name
-
-#         with open(saved_path, "wb") as buffer:
-#             shutil.copyfileobj(file.file, buffer)
-
-#         # 2) Compute hash and check for duplicates in the DB
-#         logger.info("==================== STARTING HASHING PDF =======================")
-#         hashed_content = hash_pdf(saved_path)
-#         existing_file = db.query(Document).filter(Document.document_hash == hashed_content).first()
-        
-#         if existing_file:
-#             logger.warning("================================ PDF ALREADY EXISTs ===============================")
-#             # Clean up the file we just saved to avoid redundant disk usage
-#             if saved_path.exists():
-#                 saved_path.unlink()
-                
-#             return {
-#                 "status": "Document already exists and is indexed",
-#                 "document_id": existing_file.id,
-#                 "chunks_indexed": getattr(existing_file, "chunk_count", 0),  # Falls back safely if not explicitly in your schema
-#                 "duplicated": True
-#             }
-
-#         # 3) Process new document if no duplicate is found
-#         # Parse PDF
-#         json_result = ingest_pdf(file_path=str(saved_path))
-#         if not json_result:
-#             logger.error(" ======================== THERE IS NO JSON RESULT CREATED =============================")
-            
-        
-
-#         # Build LangChain Documents
-#         documents = build_documents(json_result, original_filename)
-#         if not documents:
-#             logger.error("XXXXXXXXXXXXXXXXXXX  COULD NOT SUCCESSFULLY CREATE DOCUMENT OBJECT  XXXXXXXXXXXXXXXXXXXXXX")
-#         logger.info("=========================  DOCUMENT OBJECT BUILT SUCCESSFULLY ===========================")
-#         # Split into chunks
-#         nodes = split_markdown_document(documents)
-#         if not nodes:
-#             logger.error("==========================   NO CHUNKS WERE CREATED SUCCESSFULLY  ================================")
-#             if saved_path.exists():
-#                 saved_path.unlink()
-#             raise HTTPException(
-#                 status_code=400,
-#                 detail="No chunks were created from the uploaded document."
-#             )
-#         logger.info(f" =====================  {len(nodes)} NODES CREATED SUCCESSFULY  ==========================================")
-#         # Upsert chunks into vector store
-#         upsert_split_documents(
-#             markdown_nodes=nodes,
-#             user_id=str(current_user.id),
-#             source_document=document_id
-#         )
-#         logger.info("DOCUMENT UPSERTED TO DATABASE SUCCESSFULLY")
-#         # 4) Save metadata & hash record to relational DB
-#         new_doc = Document(
-#             id=document_id,
-#             document_hash=hashed_content,
-#             user_id=current_user.id
-#         )
-        
-#         # Handle chunk_count dynamically if it exists on your Document model
-#         if hasattr(new_doc, 'chunk_count'):
-#             new_doc.chunk_count = len(nodes)
-            
-#         db.add(new_doc)
-#         db.commit()
-#         logger.info(" ============================   NEW DOCUMENT ADDED TO DATABASE SUCCESSFULLY  =============================")
-
-#         return {
-#             "status": "Successfully indexed and processed document",
-#             "document_id": document_id,
-#             "chunks_indexed": len(nodes),
-#             "duplicated": False
-#         }
-
-    
-#     except Exception as e:
-#         db.rollback()
-#         logger.error(f"THEREIS AN ERROR {e}")
-#         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
-
-
 
 
 import logging
@@ -258,9 +142,10 @@ def process_document_upload(
         if not json_result:
             raise ValueError("Parser returned no content")
 
+        log_memory("===========before importing libraris and upserting")
         from data_preprocessing.chunking import split_markdown_document
         from data_preprocessing.vector_db import upsert_split_documents
-
+        log_memory("===========after importing libraris and upserting")
         total_chunks = 0
         batch_size = 64
         pending_nodes = []
@@ -432,10 +317,8 @@ def retrieval_and_generation(
     try:
         logger.info("QUERYING THE VECTOR DATABASE....")
         results = retrieve_context(question.query, current_user.id, question.document_id)
-        logger.info(f"/n/n=============/n RESULTS: {results}/n/n ==================")
         final_context = rerank_results(question.query, results)
-
-        logger.info(f"====================== Reranked Results =====================\n\n {final_context}")
+        logger.info("============= RANKED SUCCESSFULLY ===============")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Retrieval failed: {str(e)}")
 
