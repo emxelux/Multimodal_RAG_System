@@ -31,14 +31,15 @@ def log_memory(stage: str):
 
 @lru_cache(maxsize=1)
 def get_vector_store():
+    log_memory("before importing huggingfaceembeddings")
     from langchain_huggingface import HuggingFaceEmbeddings
-
     dense_embeddings = HuggingFaceEmbeddings(
         # model_name="BAAI/bge-large-en-v1.5",
         model_name="sentence-transformers/all-MiniLM-L6-v2",
         model_kwargs={"device": "cpu"},  # change to "cuda" if you have a supported GPU
         encode_kwargs={"normalize_embeddings": True},
     )
+    log_memory("After getting vector store")
     sparse_embeddings = FastEmbedSparse(model_name="Qdrant/bm25")
     
     dense_dim = 384
@@ -106,9 +107,9 @@ def upsert_split_documents(markdown_nodes, user_id, source_document):
 
     logger.info("=====================================  ABOUT TO UPSERT DOCUMENT TO VECTOR DATABASE  =============================")
     try:
-        log_memory("Before vector store")
+        log_memory("Before upserting to vector store")
         vector_store.add_documents(docs_to_upsert)
-        log_memory("After vector store")
+        log_memory("After upserting vector store")
         logger.info(
     " ============================ INDEXING → user_id=%r | source=%r  =================================",
     str(user_id),

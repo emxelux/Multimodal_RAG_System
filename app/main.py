@@ -2,7 +2,7 @@ import uuid
 import shutil
 from pathlib import Path
 from typing import Any
-from app.routes import login, users
+from app.routes import login, users, conversation
 from fastapi import FastAPI, UploadFile, File, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 import json
@@ -35,7 +35,7 @@ logger.info("================== APP IS STARTING UP ====================")
 
 
 from databases.database import engine
-from databases import models  
+from databases import models
 
 models.Base.metadata.create_all(bind=engine)
 
@@ -62,6 +62,7 @@ app.add_middleware(
 
 app.include_router(login.router)
 app.include_router(users.router)
+app.include_router(conversation.router)
 
 
 # Directory to save uploaded files
@@ -107,6 +108,7 @@ def health_check():
 
 from databases.database import get_db
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 from databases.oauth2 import get_current_user
 from databases.models import User, Document
 
@@ -142,10 +144,10 @@ def process_document_upload(
         if not json_result:
             raise ValueError("Parser returned no content")
 
-        log_memory("===========before importing libraris and upserting")
+        # log_memory("===========before importing libraries and upserting")
         from data_preprocessing.chunking import split_markdown_document
         from data_preprocessing.vector_db import upsert_split_documents
-        log_memory("===========after importing libraris and upserting")
+        # log_memory("===========after importing libraries and upserting")
         total_chunks = 0
         batch_size = 64
         pending_nodes = []
@@ -228,7 +230,6 @@ async def upload_file(
     document_id = str(uuid.uuid4())
     unique_name = f"{current_user.id}_{document_id}_{original_filename}"
     saved_path = UPLOAD_DIR / unique_name
-
     with open(saved_path, "wb") as buffer:
         # log_memory("--------------------------------------- DURING FILE UPLOAD ------------------------")
         shutil.copyfileobj(file.file, buffer)
@@ -303,47 +304,232 @@ def get_document_status(
 @app.post("/generation")
 def retrieval_and_generation(
     question: QueryIn,
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
-    
-    from llm.ask_llm import generation, stream_generation
+    from llm.ask_llm import stream_generation
 
     from data_preprocessing.vector_db import (
-    retrieve_context,
-    rerank_results
-)
-  
+        retrieve_context,
+        rerank_results,
+    )
+
+    document = (
+        db.query(Document)
+        .filter(
+            Document.id == question.document_id,
+            Document.user_id == current_user.id,
+        )
+        .first()
+    )
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if document.status != "completed":
+        raise HTTPException(
+            status_code=409,
+            detail="Document is not ready for conversation",
+        )
+
+    conversation = None
+    if question.conversation_id:
+        conversation = (
+            db.query(models.Conversation)
+            .filter(
+                models.Conversation.id == question.conversation_id,
+                models.Conversation.user_id == current_user.id,
+            )
+            .first()
+        )
+        if not conversation:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        if conversation.document_id != document.id:
+            raise HTTPException(
+                status_code=409,
+                detail="Conversation belongs to a different document",
+            )
+
+
+    history = []
+    prior_retrieved_context = []
+    if conversation:
+        previous_messages = (
+            db.query(models.Messages)
+            .filter(models.Messages.conversation_id == conversation.id)
+            .order_by(models.Messages.created_at.desc(), models.Messages.id.desc())
+            .limit(20)
+            .all()
+        )
+        history = [
+            {"role": message.role, "content": message.content}
+            for message in reversed(previous_messages)
+            if message.role in {"user", "assistant"}
+        ]
+        previous_assistant_message = next(
+            (
+                message
+                for message in previous_messages
+                if message.role == "assistant"
+            ),
+            None,
+        )
+        if previous_assistant_message:
+            stored_context = (previous_assistant_message.message_metadata or {}).get(
+                "retrieved_context", []
+            )
+            if isinstance(stored_context, list):
+                prior_retrieved_context = [
+                    item
+                    for item in stored_context[:3]
+                    if isinstance(item, dict)
+                    and isinstance(item.get("content"), str)
+                ]
+
+    previous_user_question = next(
+        (
+            message["content"]
+            for message in reversed(history)
+            if message["role"] == "user"
+        ),
+        None,
+    )
+    previous_assistant_answer = next(
+        (
+            message["content"]
+            for message in reversed(history)
+            if message["role"] == "assistant"
+        ),
+        None,
+    )
+    retrieval_query = question.query
+    if previous_user_question:
+        retrieval_query = (
+            f"Earlier question: {previous_user_question}\n"
+            f"Earlier answer: {(previous_assistant_answer or '')[:1000]}\n"
+            f"Follow-up question: {question.query}"
+        )
+
     # ── Step 1: retrieval + reranking (synchronous, happens before streaming) ──
     try:
         logger.info("QUERYING THE VECTOR DATABASE....")
-        results = retrieve_context(question.query, current_user.id, question.document_id)
-        final_context = rerank_results(question.query, results)
+        results = retrieve_context(
+            retrieval_query,
+            str(current_user.id),
+            str(document.id),
+        )
+        final_context = rerank_results(retrieval_query, results)
         logger.info("============= RANKED SUCCESSFULLY ===============")
     except Exception as e:
+        logger.exception("Retrieval failed")
         raise HTTPException(status_code=500, detail=f"Retrieval failed: {str(e)}")
 
+    current_context_items = [
+        {
+            "source_name": _field(result, "source_name", ""),
+            "page": _field(result, "page"),
+            "content": _field(result, "content", ""),
+        }
+        for result in final_context
+    ]
+    context_items = current_context_items + [
+        item
+        for item in prior_retrieved_context
+        if not any(
+            item.get("content") == current.get("content")
+            for current in current_context_items
+        )
+    ]
+
     doc_context = "\n\n".join([
-        f"[Chunk {i+1}] Source: {_field(r, 'source_name', '')}, Page: {_field(r, 'page', '?')}\n{_field(r, 'content', '')}"
-        for i, r in enumerate(final_context)
+        f"[Passage {i + 1}] Source: {item.get('source_name') or ''}, "
+        f"Page: {item.get('page') or '?'}\n{item['content']}"
+        for i, item in enumerate(context_items)
     ])
 
     citations = [
         {
-            "chunk_label": f"Chunk {i+1}",
-            "source_name": _field(r, "source_name", ""),
-            "page": _field(r, "page")
+            "chunk_label": f"Passage {i + 1}",
+            "source_name": item.get("source_name", ""),
+            "page": item.get("page"),
         }
-        for i, r in enumerate(final_context)
+        for i, item in enumerate(context_items)
     ]
 
-    def event_stream():
-        yield f"data: {json.dumps({'type': 'citations', 'citations': citations, 'results_count': len(final_context)})}\n\n"
+    # Keep current retrieval results for the next turn. They are document
+    # passages, not generated assistant text, and can ground references like
+    # "that paragraph" if a later standalone search misses them.
+    retrieved_context_for_storage = [
+        {
+            "source_name": item["source_name"],
+            "page": item["page"],
+            "content": str(item["content"])[:4000],
+        }
+        for item in current_context_items[:3]
+        if isinstance(item["content"], str)
+    ]
 
-        for token in stream_generation(
-            query=question.query,
-            doc_context=doc_context,
-        ):
-            yield f"data: {json.dumps({'type': 'token', 'token': token})}\n\n"
+    if not conversation:
+        conversation = models.Conversation(
+            id=uuid.uuid4(),
+            user_id=current_user.id,
+            document_id=document.id,
+            title=question.query.strip()[:80] or "New chat",
+        )
+        db.add(conversation)
+
+    if not history and conversation.title == "New chat":
+        conversation.title = question.query.strip()[:80] or "New chat"
+
+    db.add(models.Messages(
+        id=uuid.uuid4(),
+        conversation_id=conversation.id,
+        role="user",
+        content=question.query,
+        message_metadata={},
+    ))
+    db.add(conversation)
+    db.commit()
+    conversation_id = conversation.id
+
+    def event_stream():
+        stream_db = SessionLocal()
+        answer_parts = []
+        try:
+            yield f"data: {json.dumps({'type': 'conversation', 'conversation_id': str(conversation_id)})}\n\n"
+            yield f"data: {json.dumps({'type': 'citations', 'citations': citations, 'results_count': len(context_items)})}\n\n"
+
+            for token in stream_generation(
+                query=question.query,
+                doc_context=doc_context,
+                chat_history=history,
+            ):
+                answer_parts.append(token)
+                yield f"data: {json.dumps({'type': 'token', 'token': token})}\n\n"
+
+            stream_db.add(models.Messages(
+                id=uuid.uuid4(),
+                conversation_id=conversation_id,
+                role="assistant",
+                content="".join(answer_parts),
+                message_metadata={
+                    "citations": citations,
+                    "results_count": len(context_items),
+                    "retrieved_context": retrieved_context_for_storage,
+                },
+            ))
+            stream_conversation = (
+                stream_db.query(models.Conversation)
+                .filter(models.Conversation.id == conversation_id)
+                .first()
+            )
+            if stream_conversation:
+                stream_conversation.updated_at = func.now()
+            stream_db.commit()
+        except Exception:
+            stream_db.rollback()
+            logger.exception("Conversation response generation or save failed")
+            yield f"data: {json.dumps({'type': 'error', 'message': 'The response could not be completed.'})}\n\n"
+        finally:
+            stream_db.close()
 
         yield "data: [DONE]\n\n"
 

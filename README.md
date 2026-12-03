@@ -316,29 +316,49 @@ file: <your_pdf_file.pdf>
 
 ### `POST /generation` — Ask a Question
 
-Runs the full hybrid-retrieval + reranking + generation pipeline against a specific document.
+Runs the full hybrid-retrieval + reranking + generation pipeline against a specific document. The first request creates a conversation automatically; subsequent requests pass its `conversation_id` to continue the thread. The response is a Server-Sent Events stream.
 
 **Request body**
 ```json
 {
   "query": "What methodology was used in the study?",
-  "document_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+  "document_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "conversation_id": null
 }
 ```
 
-**Response `200 OK`**
+Subsequent turn:
+
 ```json
 {
-  "query": "What methodology was used in the study?",
+  "query": "Can you explain that in more detail?",
   "document_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
-  "answer": "From page 4 in the document, the study employed a mixed-methods approach combining...",
-  "citations": [
-    { "chunk_label": "Chunk 1", "source_name": "report.pdf", "page": 4 },
-    { "chunk_label": "Chunk 2", "source_name": "report.pdf", "page": 5 },
-    { "chunk_label": "Chunk 3", "source_name": "report.pdf", "page": 4 }
-  ],
-  "results_count": 3
+  "conversation_id": "b482a716-bfba-45ee-a633-c8ac0dcebe41"
 }
+```
+
+The SSE stream emits `conversation` (with the ID to retain), `citations`, then `token` events, and finishes with `[DONE]`. User and assistant messages are persisted; assistant message metadata includes citations and result count. The current question is omitted from prior history supplied to the model, avoiding duplicate turns.
+
+### Conversation history endpoints
+
+- `POST /conversations/` — Create an empty conversation for a ready document.
+- `GET /conversations/` — List the authenticated user's conversations, newest activity first.
+- `GET /conversations/{conversation_id}` — Get one conversation.
+- `GET /conversations/{conversation_id}/messages` — Get its messages in chronological order.
+- `PATCH /conversations/{conversation_id}` — Rename a conversation with `{ "title": "..." }`.
+- `DELETE /conversations/{conversation_id}` — Delete a conversation and its messages.
+
+Every conversation endpoint is scoped to the authenticated user. Generation also verifies that the conversation belongs to the selected document.
+
+**Response stream example**
+```json
+data: {"type":"conversation","conversation_id":"b482a716-bfba-45ee-a633-c8ac0dcebe41"}
+
+data: {"type":"citations","citations":[],"results_count":0}
+
+data: {"type":"token","token":"The study..."}
+
+data: [DONE]
 ```
 
 ---

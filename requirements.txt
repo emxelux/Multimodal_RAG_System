@@ -8,7 +8,8 @@ python-dotenv>=1.0.0
 
 # ── Database (SQLAlchemy + PostgreSQL) ────────────────────────
 sqlalchemy>=2.0.0
-psycopg2-binary>=2.9.0         # postgres driver; swap for asyncpg when you go async
+psycopg2-binary>=2.9.0
+psycopg[binary]         # postgres driver; swap for asyncpg when you go async
 sqlmodel>=0.0.18               # used for UUID type in models.py
 
 # ── Auth ──────────────────────────────────────────────────────
@@ -44,3 +45,5 @@ llama-index>=0.14.24
 loguru>=0.7.0                  # structured logging (replace bare print() calls)
 sentence_transformers
 psutil
+psycopg2
+psycopg2-binary
