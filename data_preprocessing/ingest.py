@@ -54,7 +54,6 @@ def ingest_pdf(file_path:str):
     logger.info("========================== MARKDOWN RESULT CREATED SUCCESSFULLY ===================================")
     return result.markdown.pages
 
-print(ingest_pdf("document_files/AI_report_2027.pdf"))
 
 def build_documents(ingested_document, source_name):
     logger.info("================= STARTING BUILDING DOCUMENT =============================")
